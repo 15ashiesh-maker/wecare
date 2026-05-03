@@ -1,0 +1,7 @@
+{
+  "name": "ServeHand",
+  "description": "On-demand home services platform connecting households with verified maids, cleaners, and cooks.",
+  "requestFramePermissions": [
+    "geolocation"
+  ]
+}

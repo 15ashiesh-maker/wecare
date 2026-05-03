@@ -1,0 +1,120 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitive Definition
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+
+    function isValidUser(data) {
+      return (data.keys().hasAll(['name', 'email', 'role'])
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && data.email is string && data.email.size() <= 100
+        && data.role is string && (data.role == 'user' || data.role == 'maid' || data.role == 'admin')
+        && (!('phone' in data) || (data.phone is string && data.phone.size() <= 20))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 100))
+        && (!('onboardingCompleted' in data) || data.onboardingCompleted is bool)
+        && (!('currentAddress' in data) || (data.currentAddress is string && data.currentAddress.size() <= 500))
+        && (!('permanentAddress' in data) || (data.permanentAddress is string && data.permanentAddress.size() <= 500))
+        && (!('aadharNumber' in data) || (data.aadharNumber is string && data.aadharNumber.size() <= 50))
+        && (!('familyDetails' in data) || (data.familyDetails is string && data.familyDetails.size() <= 1000))
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 1000))
+        && (!('documentUrl' in data) || (data.documentUrl is string && data.documentUrl.size() <= 1000))
+        && (!('policeVerificationUrl' in data) || (data.policeVerificationUrl is string && data.policeVerificationUrl.size() <= 1000))
+        && (!('verificationStatus' in data) || data.verificationStatus is map)
+        && (!('documentUrls' in data) || data.documentUrls is map)
+        && (!('notificationPreferences' in data) || (
+          data.notificationPreferences is map
+          && data.notificationPreferences.keys().hasAll(['pushNotifications', 'emailAlerts'])
+          && data.notificationPreferences.pushNotifications is bool
+          && data.notificationPreferences.emailAlerts is bool
+        )));
+    }
+
+    function isValidBooking(data) {
+      return (data.keys().hasAll(['service', 'date', 'time', 'address', 'status', 'amount', 'userId', 'createdAt'])
+        && data['service'] is string && data['service'].size() <= 100
+        && data.date is string && data.date.size() <= 50
+        && data.time is string && data.time.size() <= 50
+        && data.address is string && data.address.size() <= 500
+        && data.status is string && (data.status == 'pending' || data.status == 'confirmed' || data.status == 'upcoming' || data.status == 'completed' || data.status == 'cancelled')
+        && data.amount is number
+        && data.userId is string && data.userId.size() <= 128
+        && data.createdAt is string && data.createdAt.size() <= 50
+        && (!('maidId' in data) || (data.maidId is string && data.maidId.size() <= 128))
+        && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 100)));
+    }
+
+    function isValidMessage(data) {
+      return (data.keys().hasAll(['name', 'email', 'phone', 'subject', 'message', 'createdAt'])
+        && data.name is string && data.name.size() <= 100
+        && data.email is string && data.email.size() <= 100
+        && data.phone is string && data.phone.size() <= 20
+        && data.subject is string && data.subject.size() <= 200
+        && data.message is string && data.message.size() <= 2000
+        && data.createdAt is string && data.createdAt.size() <= 50);
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn(); // Allow any signed-in user to see a profile (e.g., for search/booking)
+      allow list: if isSignedIn() && resource.data.role == 'maid'; // Allow listing maids for the search page
+      allow create: if isOwner(userId)
+                    && isValidId(userId)
+                    && isValidUser(incoming())
+                    && incoming().keys().size() <= 16;
+
+      allow update: if isOwner(userId)
+                    && isValidId(userId)
+                    && isValidUser(incoming())
+                    && incoming().role == existing().role
+                    && incoming().diff(existing()).affectedKeys().hasOnly([
+                       'name', 'phone', 'city', 'onboardingCompleted', 'currentAddress',
+                       'permanentAddress', 'aadharNumber', 'familyDetails', 'photoUrl',
+                       'documentUrl', 'policeVerificationUrl', 'notificationPreferences',
+                       'verificationStatus', 'documentUrls'
+                    ]);
+    }
+
+    match /bookings/{bookingId} {
+      allow get: if isSignedIn() && isValidId(bookingId) && (existing().userId == request.auth.uid || ('maidId' in existing() && existing().maidId == request.auth.uid) || existing().status == 'pending');
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid || 
+        ('maidId' in resource.data && resource.data.maidId == request.auth.uid) ||
+        resource.data.status == 'pending' // Allow maids to browse available jobs
+      );
+
+      allow create: if isSignedIn()
+                    && isValidId(bookingId)
+                    && isValidBooking(incoming())
+                    && incoming().userId == request.auth.uid
+                    && incoming().keys().size() <= 10;
+
+      allow update: if isSignedIn()
+                    && isValidId(bookingId)
+                    && isValidBooking(incoming())
+                    && existing().status != 'completed'
+                    && existing().status != 'cancelled'
+                    && incoming().userId == existing().userId
+                    && (
+                      (existing().userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status'])) ||
+                      (!('maidId' in existing()) && incoming().maidId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['maidId', 'status'])) ||
+                      ('maidId' in existing() && existing().maidId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['status']))
+                    );
+    }
+
+    match /messages/{messageId} {
+      allow create: if isValidId(messageId)
+                    && isValidMessage(incoming())
+                    && incoming().keys().size() == 6;
+    }
+  }
+}
